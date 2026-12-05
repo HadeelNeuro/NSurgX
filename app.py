@@ -1,4 +1,4 @@
-"""NeuroStat 1.0 research helpers. No patient data or network calls."""
+"""NSurgX 1.0 research helpers. No patient data or network calls."""
 import numpy as np
 import pandas as pd
 from scipy import stats
@@ -343,7 +343,7 @@ def manuscript_draft(context, tables, flow, notes, synthetic=False, study=None):
     else: raise ValueError('Choose a supported analysis to generate manuscript text.')
     # Keep original processing decisions, not a reconstructed or fabricated protocol.
     methods.append('Additional recorded processing decisions and analysis specifications are provided in the audit notes.')
-    methods.append(f"Software: NeuroStat v0.9 (research prototype), pandas {version('pandas')}, SciPy {version('scipy')}, statsmodels {version('statsmodels')}.")
+    methods.append(f"Software: NSurgX v1.0 (research prototype), pandas {version('pandas')}, SciPy {version('scipy')}, statsmodels {version('statsmodels')}.")
     limitations.extend(['Collection-year coverage, conditional eligibility, missing codes and variable definitions require author verification.','Results require independent statistical verification before publication.'])
     if synthetic: limitations.append('All observations are simulated; these results must not be presented as clinical evidence.')
     return {'Methods':methods,'Results':results,'Statistical limitations':list(dict.fromkeys(limitations)),'Table and figure legends':legends,'Analysis audit notes':list(notes)}
@@ -354,7 +354,7 @@ def manuscript_word(title, sections, tables, checklist, figure=None, synthetic=F
     from docx import Document
     from docx.shared import Inches,Pt
     doc=Document(); doc.styles['Normal'].font.size=Pt(10)
-    doc.add_heading(title or 'NeuroStat | Statistical report',0)
+    doc.add_heading(title or 'NSurgX | Statistical report',0)
     doc.add_paragraph('SIMULATED DATA — DEMONSTRATION ONLY' if synthetic else 'DRAFT — Author review and independent statistical verification required.')
     for heading,paragraphs in sections.items():
         doc.add_heading(heading,level=1)
@@ -592,16 +592,16 @@ def research_design_workspace(st,plt,io):
         import hashlib
         key='rd_report_'+hashlib.sha256(repr(report).encode()).hexdigest()[:16]
         paragraph=st.text_area('Protocol paragraph',value='\n\n'.join(report),height=220,key=key)
-        plain='NeuroStat v0.9 — planning report\n\n'+paragraph+'\n\nAssumptions and limitations\n'+'\n'.join(warnings)
-        st.download_button('Download protocol justification (.txt)',plain.encode(),'neurostat_sample_size.txt','text/plain')
-        doc=Document(); doc.add_heading('NeuroStat | Research design report',0); doc.add_paragraph('Planning estimate — independent review required.'); doc.add_heading('Protocol justification',1)
+        plain='NSurgX v1.0 — planning report\n\n'+paragraph+'\n\nAssumptions and limitations\n'+'\n'.join(warnings)
+        st.download_button('Download protocol justification (.txt)',plain.encode(),'nsurgx_sample_size.txt','text/plain')
+        doc=Document(); doc.add_heading('NSurgX | Research design report',0); doc.add_paragraph('Planning estimate — independent review required.'); doc.add_heading('Protocol justification',1)
         for p in paragraph.split('\n\n'): doc.add_paragraph(p)
         doc.add_heading('Calculation outputs',1); table=doc.add_table(rows=1,cols=2); table.style='Table Grid'; table.rows[0].cells[0].text='Measure'; table.rows[0].cells[1].text='Value'
         for name,val in results:
             cells=table.add_row().cells; cells[0].text=str(name); cells[1].text=str(val)
         doc.add_heading('Assumptions and limitations',1)
         for w in warnings: doc.add_paragraph(w)
-        out=io.BytesIO(); doc.save(out); st.download_button('Download research design Word report',out.getvalue(),'neurostat_sample_size.docx','application/vnd.openxmlformats-officedocument.wordprocessingml.document')
+        out=io.BytesIO(); doc.save(out); st.download_button('Download research design Word report',out.getvalue(),'nsurgx_sample_size.docx','application/vnd.openxmlformats-officedocument.wordprocessingml.document')
     except (ValueError,ArithmeticError,RuntimeError) as exc: st.error(str(exc))
     finally:
         if fig is not None: plt.close(fig)
@@ -740,20 +740,20 @@ def propensity_workspace(st,d,confirmed,mapping,label,source,plt,io,flow):
         key=hashlib.sha256(repr((methods,results,limitations,source)).encode()).hexdigest()[:16]
         methods=st.text_area('Methods',prefix+methods,height=200,key='psmethods_'+key); results=st.text_area('Results',results,height=180,key='psresults_'+key); limits=st.text_area('Limitations','\n'.join(limitations),height=180,key='pslimits_'+key)
         text=prefix+'\n\nMethods\n'+methods+'\n\nResults\n'+results+'\n\nLimitations\n'+limits
-        st.download_button('Download matched analysis report (.txt)',text,'neurostat_matching_report.txt','text/plain')
+        st.download_button('Download matched analysis report (.txt)',text,'nsurgx_matching_report.txt','text/plain')
         if st.checkbox('Prepare matched analysis Word report'):
             from docx import Document
             from docx.shared import Inches
-            doc=Document(); doc.add_heading('NeuroStat 1.0 | Matched analysis',0); doc.add_paragraph(prefix)
+            doc=Document(); doc.add_heading('NSurgX 1.0 | Matched analysis',0); doc.add_paragraph(prefix)
             for h,p in [('Methods',methods),('Results',results),('Limitations',limits)]: doc.add_heading(h,1); doc.add_paragraph(p)
             for name,buf in figures.items(): doc.add_heading(name,1); doc.add_picture(io.BytesIO(buf),width=Inches(5.8))
-            doc.add_paragraph('Full aggregate tables are available in the Excel report.'); buf=io.BytesIO(); doc.save(buf); st.download_button('Download matched Word report',buf.getvalue(),'neurostat_matching_report.docx','application/vnd.openxmlformats-officedocument.wordprocessingml.document')
+            doc.add_paragraph('Full aggregate tables are available in the Excel report.'); buf=io.BytesIO(); doc.save(buf); st.download_button('Download matched Word report',buf.getvalue(),'nsurgx_matching_report.docx','application/vnd.openxmlformats-officedocument.wordprocessingml.document')
     x=io.BytesIO()
     with pd.ExcelWriter(x,engine='openpyxl') as writer:
         for name,t in tables.items():
             t=t.copy().replace([np.inf,-np.inf],['infinite','-infinite']); t=t.apply(lambda s:s.map(lambda v:"'"+v if isinstance(v,str) and v.startswith(('=','+','-','@')) else v)); t.to_excel(writer,sheet_name=name[:31],index=False)
         pd.DataFrame({'Report':[prefix,methods,results,limits]}).apply(lambda s:s.map(lambda v: "'"+v if v.startswith(('=','+','-','@')) else v)).to_excel(writer,sheet_name='Report',index=False)
-    st.download_button('Download aggregate matching Excel report',x.getvalue(),'neurostat_matching_results.xlsx','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+    st.download_button('Download aggregate matching Excel report',x.getvalue(),'nsurgx_matching_results.xlsx','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
     st.caption('Exports contain aggregate results and selected labels, not patient-level matched records. Review for disclosure before sharing.')
 
 
@@ -764,17 +764,17 @@ def main():
     import matplotlib.pyplot as plt
     from docx import Document
     from docx.shared import Inches
-    st.set_page_config(page_title='NeuroStat 1.0',page_icon='🧠',layout='wide',initial_sidebar_state='expanded')
+    st.set_page_config(page_title='NSurgX 1.0',page_icon='🧠',layout='wide',initial_sidebar_state='expanded')
     st.markdown("""<style>
     .block-container {max-width: 1250px; padding-top: 2.1rem; padding-bottom: 3rem;}
     [data-testid="stMetric"] {border: 1px solid #8495a555; border-radius: 12px; padding: 14px;}
     [data-testid="stSidebar"] h2 {font-size: 1.08rem;}
     </style>""", unsafe_allow_html=True)
-    st.title('NeuroStat | Clinical Research Studio')
+    st.title('NSurgX | Clinical Research Studio')
     st.caption('VERSION 1.0 • Research preview • Biostatistics, prediction and study design')
     st.info('PUBLIC DEMONSTRATION MODE — fictional sample data only. Dataset and dictionary uploads are disabled. No clinical decision use.')
     with st.sidebar:
-        st.markdown('### NeuroStat  /  1.0')
+        st.markdown('### NSurgX  /  1.0')
         st.caption('Synthetic demonstration')
         workspace=st.radio('Workspace',['Overview','Dataset analysis','Research design / sample size','Validation & help'],key='workspace_v10')
     if workspace=='Overview':
@@ -793,7 +793,7 @@ def main():
         st.markdown('**Status: research preview, not independently validated.** The accompanying validation script uses only synthetic or hand-calculated fixtures. Passing tests is not evidence of clinical validity.')
         st.markdown('**Local setup:** from the project folder, activate the existing Python environment and run:')
         st.code('python -m streamlit run app.py --server.address 127.0.0.1 --browser.gatherUsageStats false',language='bash')
-        st.markdown('**Validation:** run `python validate_neurostat.py` from the release folder. Compare study-specific analyses with independent statistical software and review assumptions with a statistician.')
+        st.markdown('**Validation:** run `python validate_nsurgx.py` from the release folder. Compare study-specific analyses with independent statistical software and review assumptions with a statistician.')
         st.markdown('**Known limits:** independent rows; experimental imputation of continuous predictors only; random-split prediction only; binary 1:1 matching; no Cox regression or clustered models. Basic survival and standalone score ROC remain in v0.1.')
         return
     if workspace=='Research design / sample size':
@@ -817,10 +817,10 @@ def main():
     a,b,c=st.columns(3); a.metric('Imported rows',f'{len(raw):,}'); b.metric('Variables',len(cols)); c.metric('Raw blank cells',f'{raw.isna().sum().sum():,}')
     with st.expander('Edit clinical variable labels and types',expanded=source!='Synthetic example' and du is None):
         st.write('Edit labels and confirm types using the official data dictionary. Separate missing codes or applicable years with |. Leave unknown rules blank. Never assume that 0 or 9 means missing.')
-        st.download_button('Download blank / prefilled dictionary CSV',default.to_csv(index=False).encode(),'neurostat_dictionary.csv','text/csv')
+        st.download_button('Download blank / prefilled dictionary CSV',default.to_csv(index=False).encode(),'nsurgx_dictionary.csv','text/csv')
         editkey='dictionary_'+key+'_'+(hashlib.sha256(du.getvalue()).hexdigest() if du else 'none')
         edited=st.data_editor(default,disabled=['code'],column_config={'type':st.column_config.SelectboxColumn('type',options=['','continuous','categorical','identifier','exclude'])},hide_index=True,width='stretch',key=editkey)
-        st.download_button('Save edited dictionary CSV',edited.to_csv(index=False).encode(),'neurostat_dictionary_edited.csv','text/csv')
+        st.download_button('Save edited dictionary CSV',edited.to_csv(index=False).encode(),'nsurgx_dictionary_edited.csv','text/csv')
     try: mapping=dictionary(edited,cols)
     except Exception as e: st.error(str(e)); st.stop()
     label=lambda c: f"{mapping.get(c,{}).get('label',c)} [{c}]" if mapping.get(c,{}).get('label',c)!=c else c
@@ -959,7 +959,7 @@ def main():
         if writing_context is not None:
             with st.expander('Scientific Writing Studio — Methods, Results and Word manuscript',expanded=True):
                 st.caption('Offline, deterministic draft from the current analysis. No AI API, no invented clinical facts, no automatic determination of study design or ethics approval. Reopen and regenerate after changing any analysis settings.')
-                title=st.text_input('Report title',value='NeuroStat statistical report')
+                title=st.text_input('Report title',value='NSurgX statistical report')
                 study={}
                 if source!='Synthetic example':
                     study['design']=st.text_input('Study design (optional; author-confirmed)')
@@ -980,10 +980,10 @@ def main():
                     checked=st.checkbox('Reviewed: '+topic,key='studio_review_'+draft_key+'_'+str(i))
                     checklist.append(('Author marked reviewed: ' if checked else 'Needs author review: ')+topic)
                 plain=title+'\n\n'+('SIMULATED DATA — DEMONSTRATION ONLY\n\n' if source=='Synthetic example' else 'DRAFT — Verify before publication.\n\n')+'\n\n'.join(h+'\n'+'\n\n'.join(p) for h,p in draft.items())+'\n\nReporting review\n'+'\n'.join(checklist)
-                st.download_button('Download manuscript draft (.txt)',plain.encode('utf-8'),'neurostat_manuscript_draft.txt','text/plain')
+                st.download_button('Download manuscript draft (.txt)',plain.encode('utf-8'),'nsurgx_manuscript_draft.txt','text/plain')
                 if st.checkbox('Prepare Scientific Writing Studio Word document',key='studio_doc_'+draft_key):
                     word_studio=manuscript_word(title,draft,tables,checklist,figure_bytes,source=='Synthetic example')
-                    st.download_button('Download manuscript Word document',word_studio,'neurostat_manuscript_draft.docx','application/vnd.openxmlformats-officedocument.wordprocessingml.document')
+                    st.download_button('Download manuscript Word document',word_studio,'nsurgx_manuscript_draft.docx','application/vnd.openxmlformats-officedocument.wordprocessingml.document')
         for note in notes: st.caption(note)
         def safe(v): return "'"+v if isinstance(v,str) and v.startswith(('=','+','-','@')) else v
         x=io.BytesIO()
@@ -993,10 +993,10 @@ def main():
                 for col in cleaned.select_dtypes(include=['object','string']).columns: cleaned[col]=cleaned[col].map(safe)
                 cleaned.columns=[safe(c) for c in cleaned.columns]; cleaned.to_excel(w,sheet_name=name[:31],index=False)
             pd.DataFrame({'Notes':[safe(n) for n in notes]}).to_excel(w,sheet_name='Methods',index=False)
-        st.download_button('Download Excel results',x.getvalue(),'neurostat_v10_results.xlsx','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+        st.download_button('Download Excel results',x.getvalue(),'nsurgx_v10_results.xlsx','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
         # Word export is generated only when requested, and omits huge audit tables.
         if st.checkbox('Prepare Word report'):
-            doc=Document(); doc.add_heading('NeuroStat 1.0 | Research report',0)
+            doc=Document(); doc.add_heading('NSurgX 1.0 | Research report',0)
             for n in notes: doc.add_paragraph(n)
             for name,t in tables.items():
                 doc.add_heading(name,level=1)
@@ -1006,7 +1006,7 @@ def main():
                 for vals in t.itertuples(index=False,name=None):
                     for cell,v in zip(table.add_row().cells,vals): cell.text='—' if pd.isna(v) else f'{v:.4g}' if isinstance(v,float) else str(v)
             if figure_bytes is not None: doc.add_picture(io.BytesIO(figure_bytes),width=Inches(5.8))
-            word=io.BytesIO(); doc.save(word); st.download_button('Download Word report',word.getvalue(),'neurostat_v10_report.docx','application/vnd.openxmlformats-officedocument.wordprocessingml.document')
+            word=io.BytesIO(); doc.save(word); st.download_button('Download Word report',word.getvalue(),'nsurgx_v10_report.docx','application/vnd.openxmlformats-officedocument.wordprocessingml.document')
     except Exception as e: st.error(f'Analysis could not be completed: {e}')
     finally:
         if fig is not None: plt.close(fig)

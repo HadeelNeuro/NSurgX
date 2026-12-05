@@ -1,8 +1,8 @@
-# NeuroStat 1.0 — Clinical Research Studio
+# NSurgX 1.0 — Clinical Research Studio
 
 **Public research preview | Synthetic data only | Not for clinical decisions**
 
-NeuroStat is an AI-assisted Python and Streamlit research software project. Explore clinical biostatistics and study design on a fictional 160-record hydrocephalus dataset. No real patient data or upload controls are included in this public build.
+NSurgX is an AI-assisted Python and Streamlit research software project. Explore clinical biostatistics and study design on a fictional 160-record hydrocephalus dataset. No real patient data or upload controls are included in this public build.
 
 ## Features
 - Cohort filtering, variable labels, missingness summaries and comparative Table 1
@@ -23,7 +23,7 @@ For Streamlit Community Cloud, select `app.py` as the main file. The public buil
 
 ## Validation and limitations
 
-Run `python validate_neurostat.py` for synthetic and hand-calculated numerical checks. Tests are not independent statistical validation. No clinical use. Models assume independent observations; prediction is internally validated only; imputation is experimental and limited to continuous predictors; matching does not remove unmeasured confounding. Sample size workflows do not cover all study designs. Reports are deterministic drafts requiring author review. The public demo does not include private database integrations or restricted data. Do not add patient records, confidential dictionaries, results or credentials to this repository.
+Run `python validate_nsurgx.py` for synthetic and hand-calculated numerical checks. Tests are not independent statistical validation. No clinical use. Models assume independent observations; prediction is internally validated only; imputation is experimental and limited to continuous predictors; matching does not remove unmeasured confounding. Sample size workflows do not cover all study designs. Reports are deterministic drafts requiring author review. The public demo does not include private database integrations or restricted data. Do not add patient records, confidential dictionaries, results or credentials to this repository.
 
 ## Development
 
