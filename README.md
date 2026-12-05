@@ -1,4 +1,6 @@
+DOI: 10.5281/zenodo.24851270
 # NSurgX 1.1 — Clinical Research Studio
+
 
 **Public research preview | Synthetic or authorized non-sensitive data | Not for clinical decisions**
 
