@@ -1,4 +1,4 @@
-"""NSurgX 1.0 research helpers. No patient data or network calls."""
+"""NSurgX 1.1 research helpers. No patient data or network calls."""
 import numpy as np
 import pandas as pd
 from scipy import stats
@@ -124,6 +124,7 @@ def table1(df, group, selected, continuous, categorical, label):
 def regression(df,outcome,event,negative,continuous,categorical,refs,label):
     if event==negative: raise ValueError('Select different outcome levels.')
     pred=continuous+categorical
+    if len(pred)>30: raise ValueError('Select at most 30 predictors in this public research preview.')
     if not pred or len(set(pred))!=len(pred) or outcome in pred: raise ValueError('Choose distinct predictors and outcome.')
     d=df.loc[df[outcome].isin([event,negative]),[outcome]+pred].copy()
     for c in continuous: d[c]=numeric(d[c])
@@ -188,6 +189,7 @@ def imputed_regression(df,outcome,event,negative,continuous,categorical,refs,lab
     """
     import warnings
     pred=continuous+categorical
+    if len(pred)>30: raise ValueError('Select at most 30 predictors in this public research preview.')
     if not continuous or len(set(pred))!=len(pred) or outcome in pred or event==negative: raise ValueError('Select distinct predictors, including a continuous predictor.')
     if not 5<=m<=50 or not 2<=cycles<=30: raise ValueError('Invalid imputation settings.')
     d=df.loc[df[outcome].isin([event,negative]),[outcome]+pred].copy()
@@ -429,7 +431,7 @@ def prediction_analysis(df, outcome, event, negative, continuous, categorical, m
 
 
 def prediction_workspace(st,d,confirmed,mapping,label,source,plt,io):
-    st.caption('Exploratory binary outcome prediction • one prespecified model • complete cases • local computation')
+    st.caption('Exploratory binary outcome prediction • one prespecified model • complete cases • server-side computation')
     st.info('Choose predictors known before the prediction time. Do not use IDs, future complications, post-outcome variables, or risk scores derived from the outcome. This workflow assumes independent rows; repeated patients or clustered records need a different split.')
     outcomes=[c for c in confirmed if mapping[c]['type']=='categorical' and 2<=d[c].nunique()<=30]
     if not outcomes: st.info('Confirm a categorical outcome first.'); st.stop()
@@ -446,7 +448,7 @@ def prediction_workspace(st,d,confirmed,mapping,label,source,plt,io):
     if not (cont or cat): st.info('Select predictors.'); st.stop()
     if not st.checkbox('I verified the outcome coding, predictor availability before the prediction time, eligibility and independent records; this is an exploratory model.'): st.stop()
     if not st.checkbox('Run the prespecified model'): st.stop()
-    with st.spinner('Training and evaluating locally…'):
+    with st.spinner('Training and evaluating…'):
         r=prediction_analysis(d,outcome,event,negative,cont,cat,model,test,folds,seed,threshold)
     sample=r['sample']; metrics=r['metrics']; cv=r['cv']; importance=r['importance'].copy(); importance['Variable']=importance['Variable'].map(label)
     st.subheader('Held-out test performance'); st.dataframe(sample,hide_index=True,width='stretch'); st.dataframe(metrics,hide_index=True,width='stretch')
@@ -744,17 +746,136 @@ def propensity_workspace(st,d,confirmed,mapping,label,source,plt,io,flow):
         if st.checkbox('Prepare matched analysis Word report'):
             from docx import Document
             from docx.shared import Inches
-            doc=Document(); doc.add_heading('NSurgX 1.0 | Matched analysis',0); doc.add_paragraph(prefix)
+            doc=Document(); doc.add_heading('NSurgX 1.1 | Matched analysis',0); doc.add_paragraph(prefix)
             for h,p in [('Methods',methods),('Results',results),('Limitations',limits)]: doc.add_heading(h,1); doc.add_paragraph(p)
             for name,buf in figures.items(): doc.add_heading(name,1); doc.add_picture(io.BytesIO(buf),width=Inches(5.8))
             doc.add_paragraph('Full aggregate tables are available in the Excel report.'); buf=io.BytesIO(); doc.save(buf); st.download_button('Download matched Word report',buf.getvalue(),'nsurgx_matching_report.docx','application/vnd.openxmlformats-officedocument.wordprocessingml.document')
     x=io.BytesIO()
     with pd.ExcelWriter(x,engine='openpyxl') as writer:
         for name,t in tables.items():
-            t=t.copy().replace([np.inf,-np.inf],['infinite','-infinite']); t=t.apply(lambda s:s.map(lambda v:"'"+v if isinstance(v,str) and v.startswith(('=','+','-','@')) else v)); t.to_excel(writer,sheet_name=name[:31],index=False)
-        pd.DataFrame({'Report':[prefix,methods,results,limits]}).apply(lambda s:s.map(lambda v: "'"+v if v.startswith(('=','+','-','@')) else v)).to_excel(writer,sheet_name='Report',index=False)
+            t=t.copy().replace([np.inf,-np.inf],['infinite','-infinite']); t=t.apply(lambda s:s.map(spreadsheet_safe)); t.to_excel(writer,sheet_name=name[:31],index=False)
+        pd.DataFrame({'Report':[prefix,methods,results,limits]}).apply(lambda s:s.map(spreadsheet_safe)).to_excel(writer,sheet_name='Report',index=False)
     st.download_button('Download aggregate matching Excel report',x.getvalue(),'nsurgx_matching_results.xlsx','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
     st.caption('Exports contain aggregate results and selected labels, not patient-level matched records. Review for disclosure before sharing.')
+
+
+# Public uploads: bounded, in-memory parsing; no disk writes or shared caching.
+MAX_UPLOAD_BYTES=10*1024*1024
+MAX_ROWS=20000
+MAX_COLS=500
+MAX_CELLS=1000000
+MAX_TEXT=4096
+
+
+def _check_upload(payload, filename):
+    from pathlib import Path
+    from zipfile import ZipFile
+    from io import BytesIO
+    if not payload or len(payload)>MAX_UPLOAD_BYTES:
+        raise ValueError('File must be nonempty and at most 10 MiB.')
+    ext=Path(filename).suffix.lower()
+    if ext not in ('.csv','.xlsx'): raise ValueError('Use CSV or XLSX only.')
+    if ext=='.xlsx':
+        with ZipFile(BytesIO(payload)) as z:
+            items=z.infolist()
+            if len(items)>2000 or sum(i.file_size for i in items)>80*1024*1024 or any(i.flag_bits & 1 for i in items):
+                raise ValueError('Workbook exceeds expanded size or complexity limits, or is encrypted.')
+            if any('vbaproject' in i.filename.lower() or 'externallinks/' in i.filename.lower() for i in items):
+                raise ValueError('Macros and external workbook links are not supported.')
+        import defusedxml  # required for hardened XML parsing by openpyxl
+    return ext
+
+
+def upload_sheets(payload,filename):
+    from io import BytesIO
+    from openpyxl import load_workbook
+    if _check_upload(payload,filename)=='.csv': return []
+    wb=load_workbook(BytesIO(payload),read_only=True,data_only=False,keep_links=False)
+    try:
+        if len(wb.sheetnames)>100: raise ValueError('Workbook has too many worksheets.')
+        return list(wb.sheetnames)
+    finally: wb.close()
+
+
+def read_public_upload(payload,filename,sheet=None):
+    from io import BytesIO, StringIO
+    import csv
+    from openpyxl import load_workbook
+    ext=_check_upload(payload,filename)
+    def collect(iterator):
+        try: header=list(next(iterator))
+        except StopIteration: raise ValueError('No header row found.')
+        while header and header[-1] is None: header.pop()
+        if not header or len(header)>MAX_COLS: raise ValueError('Use 1–500 named columns.')
+        names=[str(v).strip() if v is not None else '' for v in header]
+        if any(not n or len(n)>200 for n in names) or len(set(names))!=len(names):
+            raise ValueError('Column names must be nonblank, unique and at most 200 characters.')
+        rows=[]
+        for row in iterator:
+            vals=list(row)
+            if not vals: continue
+            if len(vals)>len(names) and any(v is not None and v!='' for v in vals[len(names):]):
+                raise ValueError('A row has data beyond its named columns.')
+            if ext=='.csv' and len(vals)!=len(names): raise ValueError('CSV rows must have the same number of fields as the header.')
+            vals=(vals+[None]*len(names))[:len(names)]
+            if any(isinstance(v,str) and len(v)>MAX_TEXT for v in vals): raise ValueError('Text cells are limited to 4096 characters.')
+            if len(rows)>=MAX_ROWS or (len(rows)+1)*len(names)>MAX_CELLS:
+                raise ValueError('Dataset exceeds 20,000 rows or 1,000,000 cells.')
+            rows.append([np.nan if v is None or (isinstance(v,str) and not v.strip()) else v for v in vals])
+        if not rows: raise ValueError('No data rows found.')
+        return pd.DataFrame(rows,columns=names)
+    if ext=='.csv':
+        return collect(iter(csv.reader(StringIO(payload.decode('utf-8-sig'),newline=''),strict=True)))
+    wb=load_workbook(BytesIO(payload),read_only=True,data_only=False,keep_links=False)
+    try:
+        if sheet not in wb.sheetnames: raise ValueError('Select a valid worksheet.')
+        ws=wb[sheet]
+        if (ws.max_row or 0)>MAX_ROWS+1 or (ws.max_column or 0)>MAX_COLS:
+            raise ValueError('Worksheet exceeds row or column limits. Remove excess formatted rows/columns.')
+        ws.reset_dimensions()
+        def values():
+            for row in ws.iter_rows():
+                if any(c.data_type in ('f','e') for c in row): raise ValueError('Formula and Excel error cells are not supported. Paste values into a new workbook first.')
+                yield [c.value for c in row]
+        return collect(iter(values()))
+    finally: wb.close()
+
+
+def suggest_type(name,series):
+    import re
+    n=re.sub(r'[^a-z0-9]+','_',str(name).lower()).strip('_')
+    if n in ('id','name','email','phone','address','mrn','dob','date_of_birth','medical_record_number') or n.endswith(('_id','_identifier','_name','_date')) or n.startswith(('id_','date_')): return 'identifier'
+    v=series.dropna(); k=v.nunique()
+    if not k: return ''
+    if k<=10: return 'categorical'
+    if numeric(v).notna().all():
+        if v.map(lambda x:isinstance(x,str) and len(x)>1 and x.startswith('0') and x.isdigit()).any(): return ''
+        return 'continuous'
+    if k<=30: return 'categorical'
+    return ''
+
+
+def public_dictionary(raw, supplied=None, synthetic=False):
+    cols=list(raw.columns)
+    default=pd.DataFrame({'code':cols,'label':cols,'type':[suggest_type(c,raw[c]) for c in cols],'missing_codes':'','applicable_years':''})
+    if synthetic:
+        default['type']=['continuous' if c in ('age_months','follow_up_days','simulated_risk_score') else 'categorical' for c in cols]
+    if supplied is not None:
+        validated=dictionary(supplied,cols)
+        for i,c in enumerate(cols):
+            if c in validated:
+                m=validated[c]; default.loc[i,['label','type','missing_codes','applicable_years']]=[m['label'],m['type'],'|'.join(m['missing']),'|'.join(m['years'])]
+    return default
+
+
+def spreadsheet_safe(v):
+    # Prevent spreadsheet formula execution in text cells, including leading whitespace.
+    if isinstance(v,str) and (v.lstrip().startswith(('=','+','-','@')) or v.startswith(('\t','\r','\n'))): return "'"+v
+    return v
+
+
+def dictionary_csv(frame):
+    return frame.apply(lambda col:col.map(spreadsheet_safe)).to_csv(index=False).encode('utf-8')
 
 
 def main():
@@ -764,23 +885,23 @@ def main():
     import matplotlib.pyplot as plt
     from docx import Document
     from docx.shared import Inches
-    st.set_page_config(page_title='NSurgX 1.0',page_icon='🧠',layout='wide',initial_sidebar_state='expanded')
+    st.set_page_config(page_title='NSurgX 1.1',page_icon='🧠',layout='wide',initial_sidebar_state='expanded')
     st.markdown("""<style>
     .block-container {max-width: 1250px; padding-top: 2.1rem; padding-bottom: 3rem;}
     [data-testid="stMetric"] {border: 1px solid #8495a555; border-radius: 12px; padding: 14px;}
     [data-testid="stSidebar"] h2 {font-size: 1.08rem;}
     </style>""", unsafe_allow_html=True)
     st.title('NSurgX | Clinical Research Studio')
-    st.caption('VERSION 1.0 • Research preview • Biostatistics, prediction and study design')
-    st.info('PUBLIC DEMONSTRATION MODE — fictional sample data only. Dataset and dictionary uploads are disabled. No clinical decision use.')
+    st.caption('VERSION 1.1 • Research preview • Biostatistics, prediction and study design')
+    st.info('RESEARCH PREVIEW — synthetic example or authorized non-sensitive data. Public cloud processing; no patient-level or restricted data. Not for clinical decisions.')
     with st.sidebar:
-        st.markdown('### NSurgX  /  1.0')
-        st.caption('Synthetic demonstration')
-        workspace=st.radio('Workspace',['Overview','Dataset analysis','Research design / sample size','Validation & help'],key='workspace_v10')
+        st.markdown('### NSurgX  /  1.1')
+        st.caption('Research preview • non-sensitive data only')
+        workspace=st.radio('Workspace',['Overview','Dataset analysis','Research design / sample size','Validation & help'],key='workspace_v11')
     if workspace=='Overview':
         st.subheader('Research dashboard')
-        st.write('Choose a workspace from the sidebar. Start with study design or explore the fictional sample dataset.')
-        for row in [[('01 / Prepare','Variable definitions, cohort filters and missingness review.'),('02 / Analyze','Table 1, effect sizes, adjusted logistic regression and experimental imputation.')],[('03 / Predict','Logistic regression, random forest, gradient boosting, internal validation and calibration.'),('04 / Compare','Propensity score matching, balance diagnostics and matched binary outcomes.')],[('05 / Design','Sample size, power, detectable effects and diagnostic accuracy planning.'),('06 / Report','Editable statistical Methods and Results, figures, Word and Excel exports.')]]:
+        st.write('Choose a workspace from the sidebar. Start with study design or explore the fictional sample dataset / upload an authorized non-sensitive dataset.')
+        for row in [[('01 / Prepare','CSV / Excel import, variable dictionary, cohort filters and missingness review.'),('02 / Analyze','Table 1, effect sizes, adjusted logistic regression and experimental imputation.')],[('03 / Predict','Logistic regression, random forest, gradient boosting, internal validation and calibration.'),('04 / Compare','Propensity score matching, balance diagnostics and matched binary outcomes.')],[('05 / Design','Sample size, power, detectable effects and diagnostic accuracy planning.'),('06 / Report','Editable statistical Methods and Results, figures, Word and Excel exports.')]]:
             for col,(heading,desc) in zip(st.columns(2),row):
                 with col:
                     with st.container(border=True):
@@ -791,6 +912,7 @@ def main():
     if workspace=='Validation & help':
         st.subheader('Validation and safe use')
         st.markdown('**Status: research preview, not independently validated.** The accompanying validation script uses only synthetic or hand-calculated fixtures. Passing tests is not evidence of clinical validity.')
+        st.markdown('**Privacy:** Public uploads are sent to the hosting server. Use fictional, openly licensed non-sensitive or otherwise authorized non-sensitive data only. Do not upload patient-level records (even if de-identified), restricted registry data, confidential material or personal identifiers. This app intentionally does not write uploaded files to disk or use shared data caches; hosting infrastructure and session retention are outside this guarantee. Close the session after use. Use an approved local environment for restricted studies.')
         st.markdown('**Local setup:** from the project folder, activate the existing Python environment and run:')
         st.code('python -m streamlit run app.py --server.address 127.0.0.1 --browser.gatherUsageStats false',language='bash')
         st.markdown('**Validation:** run `python validate_nsurgx.py` from the release folder. Compare study-specific analyses with independent statistical software and review assumptions with a statistician.')
@@ -801,26 +923,60 @@ def main():
         return
     with st.sidebar:
         st.header('1. Dataset')
-        source='Synthetic example'
-        st.caption('Fictional hydrocephalus example. No dataset or dictionary uploads are available in this build.')
-    path=Path(__file__).with_name('sample_data.csv')
-    if not path.exists(): st.error('Missing bundled sample_data.csv.'); st.stop()
-    payload=path.read_bytes()
-    key=hashlib.sha256(payload).hexdigest()
-    raw=pd.read_csv(io.BytesIO(payload),keep_default_na=False,na_values=[''])
-    du=None
-    cols=list(raw.columns)
-    default=pd.DataFrame({'code':cols,'label':cols,'type':['identifier' if c.lower() in ('id','patient_id','case_id') else '' for c in cols],'missing_codes':'','applicable_years':''})
+        source=st.radio('Choose data',['Synthetic example','Upload CSV / Excel'],key='data_source_v11')
+        if source!='Synthetic example':
+            st.warning('Files are transmitted to the public hosting server. No patient-level records, even de-identified; no restricted registries, confidential data or personal identifiers. Use only data you may lawfully share with this host.')
+            consent=st.checkbox('I confirm this dataset and dictionary are non-sensitive, contain no patient-level or personal information, and I have permission to process them on this public service.',key='public_upload_consent')
+            if not consent: st.stop()
+            st.caption('CSV (UTF-8) or XLSX values only; 10 MiB/file, 20,000 rows, 500 columns and 1 million cells. No intentional permanent file storage; no guarantee of host retention or security.')
+            upload=st.file_uploader('Dataset',type=['csv','xlsx'],key='public_dataset')
+            if upload is None: st.stop()
+        else: st.caption('Fictional hydrocephalus example, not clinical evidence.')
+    du=None; supplied=None
     if source=='Synthetic example':
-        for i,c in enumerate(cols): default.loc[i,'type']='continuous' if c in ('age_months','follow_up_days','simulated_risk_score') else 'categorical'
+        path=Path(__file__).with_name('sample_data.csv')
+        if not path.exists(): st.error('Missing bundled sample_data.csv.'); st.stop()
+        payload=path.read_bytes(); sheet=None
+        raw=pd.read_csv(io.BytesIO(payload),keep_default_na=False,na_values=[''])
+    else:
+        try:
+            payload=upload.getvalue(); sheets=upload_sheets(payload,upload.name)
+            with st.sidebar:
+                sheet=st.selectbox('Dataset worksheet',sheets,key='dataset_sheet_'+hashlib.sha256(payload).hexdigest()) if sheets else None
+            raw=read_public_upload(payload,upload.name,sheet)
+        except Exception:
+            st.error('Dataset could not be read. Use a UTF-8 CSV with unique headers and equal-width rows, or a values-only XLSX with unique named columns, within the stated limits.'); st.stop()
+        with st.sidebar:
+            st.header('2. Variable dictionary (optional)')
+            st.caption('Use code, label, type; optional missing_codes and applicable_years. No restricted dictionaries.')
+            du=st.file_uploader('Dictionary CSV / XLSX',type=['csv','xlsx'],key='public_dictionary')
+        if du is not None:
+            try:
+                db=du.getvalue(); dsheets=upload_sheets(db,du.name)
+                with st.sidebar:
+                    dsheet=st.selectbox('Dictionary worksheet',dsheets,key='dict_sheet_'+hashlib.sha256(db).hexdigest()) if dsheets else None
+                supplied=read_public_upload(db,du.name,dsheet)
+                supplied.columns=[str(c).strip().lower() for c in supplied.columns]
+                if supplied.columns.duplicated().any(): raise ValueError('Duplicate dictionary headers.')
+                dictionary(supplied,list(raw.columns))
+            except Exception:
+                st.error('Dictionary could not be read or has invalid entries. Use unique code, label, type headers; codes must match dataset columns. Types: continuous, categorical, identifier, exclude or blank.'); st.stop()
+    key=hashlib.sha256(payload+str(sheet).encode()+(du.getvalue()+str(dsheet).encode() if du is not None else b'')).hexdigest()
+    cols=list(raw.columns)
+    default=public_dictionary(raw,supplied,source=='Synthetic example')
     st.subheader('Dataset overview')
     a,b,c=st.columns(3); a.metric('Imported rows',f'{len(raw):,}'); b.metric('Variables',len(cols)); c.metric('Raw blank cells',f'{raw.isna().sum().sum():,}')
     with st.expander('Edit clinical variable labels and types',expanded=source!='Synthetic example' and du is None):
-        st.write('Edit labels and confirm types using the official data dictionary. Separate missing codes or applicable years with |. Leave unknown rules blank. Never assume that 0 or 9 means missing.')
-        st.download_button('Download blank / prefilled dictionary CSV',default.to_csv(index=False).encode(),'nsurgx_dictionary.csv','text/csv')
+        st.write('Type suggestions are heuristic, not clinical definitions. Edit labels and confirm types using your data dictionary. Separate missing codes or applicable years with |. Leave unknown rules blank. Never assume that 0 or 9 means missing.')
+        st.download_button('Download blank / prefilled dictionary CSV',dictionary_csv(default),'nsurgx_dictionary.csv','text/csv')
         editkey='dictionary_'+key+'_'+(hashlib.sha256(du.getvalue()).hexdigest() if du else 'none')
         edited=st.data_editor(default,disabled=['code'],column_config={'type':st.column_config.SelectboxColumn('type',options=['','continuous','categorical','identifier','exclude'])},hide_index=True,width='stretch',key=editkey)
-        st.download_button('Save edited dictionary CSV',edited.to_csv(index=False).encode(),'nsurgx_dictionary_edited.csv','text/csv')
+        st.download_button('Save edited dictionary CSV',dictionary_csv(edited),'nsurgx_dictionary_edited.csv','text/csv')
+    if source!='Synthetic example':
+        st.caption('Dictionary CSV exports prefix spreadsheet-formula-like text with an apostrophe for safety. Review such fields before reuse.')
+        review_key=hashlib.sha256((key+edited.to_csv(index=False)).encode()).hexdigest()
+        if not st.checkbox('I reviewed the labels, suggested types, missing codes and applicability rules; I confirm that the data are non-sensitive.',key='review_'+review_key): st.stop()
+    else: review_key=key
     try: mapping=dictionary(edited,cols)
     except Exception as e: st.error(str(e)); st.stop()
     label=lambda c: f"{mapping.get(c,{}).get('label',c)} [{c}]" if mapping.get(c,{}).get('label',c)!=c else c
@@ -837,7 +993,7 @@ def main():
     confirmed=[c for c in allowed if mapping.get(c,{}).get('type') in ('continuous','categorical')]
     with st.sidebar:
         st.header('3. Define study cohort')
-        nfilter=st.number_input('Number of sequential filters',0,8,0,1)
+        nfilter=st.number_input('Number of sequential filters',0,8,0,1,key='filter_count_'+review_key)
         flow=[{'Step':'Imported','Rows':len(d),'Removed at step':0}]
         for i in range(int(nfilter)):
             if not allowed or d.empty: break
@@ -859,10 +1015,10 @@ def main():
             flow.append({'Step':f'{label(col)} | {op} | {values}','Rows':len(d),'Removed at step':old-len(d)})
         st.metric('Eligible rows',f'{len(d):,}')
         st.header('4. Choose analysis')
-        mode=st.radio('Analysis',['Missing-data audit','Table 1 / group comparison','Logistic regression','Statistical test guide','Machine learning studio','Propensity score matching'])
+        mode=st.radio('Analysis',['Missing-data audit','Table 1 / group comparison','Logistic regression','Statistical test guide','Machine learning studio','Propensity score matching'],key='analysis_'+review_key)
     st.subheader('Cohort flow'); flow=pd.DataFrame(flow); st.dataframe(flow,hide_index=True,width='stretch')
     if d.empty: st.warning('No observations match these filters.'); st.stop()
-    notes=['Research prototype; independently verify outputs.','Original blank cells may include structural missingness. Year applicability uses user-supplied rules.','Filters use AND logic, in the order shown. Exclusion filters also omit missing values. Nonblank text such as NA is preserved unless explicitly mapped as missing.']
+    notes=['Review labels, small cell counts, and exports before sharing.','Research prototype; independently verify outputs.','Original blank cells may include structural missingness. Year applicability uses user-supplied rules.','Filters use AND logic, in the order shown. Exclusion filters also omit missing values. Nonblank text such as NA is preserved unless explicitly mapped as missing.']
     notes+=derived_notes
     tables={'Cohort flow':flow,'Variable dictionary':edited.copy()}; fig=None; writing_context=None; figure_bytes=None
     if derived_rows: tables['Derived checkbox counts']=pd.DataFrame(derived_rows)
@@ -935,7 +1091,7 @@ def main():
                 if not st.checkbox('I verified all imputed fields are applicable and missing values are genuine, MAR is plausible, and this imputation model is appropriate.'): st.stop()
                 if not st.checkbox('Run pooled analysis (may be computationally intensive)'): st.stop()
                 from threadpoolctl import threadpool_limits
-                with st.spinner('Fitting imputed models locally…'), threadpool_limits(limits=1):
+                with st.spinner('Fitting imputed models…'), threadpool_limits(limits=1):
                     t,meta,warnings,ia=imputed_regression(d,outcome,event,negative,cont,cat,refs,label,int(m),int(cycles),int(seed))
                 st.dataframe(ia,hide_index=True,width='stretch'); tables['Imputation audit']=ia
                 notes.append('Experimental chained predictive mean matching (5 nearest observed donors where available; posterior normal regression draws), outcome and categorical covariates included as predictors; missing outcome/categorical values excluded. Rubin pooling of log odds with Barnard–Rubin t inference. No automatic convergence diagnostics or MAR verification; independently validate and compare with complete-case analysis.')
@@ -958,7 +1114,7 @@ def main():
             writing_context={'mode':mode,'method':method,'outcome':label(outcome),'event':str(event),'negative':str(negative),'continuous':[label(c) for c in cont],'references':{label(c):str(v) for c,v in refs.items()},'warnings':warnings,'figure':figure_bytes is not None}
         if writing_context is not None:
             with st.expander('Scientific Writing Studio — Methods, Results and Word manuscript',expanded=True):
-                st.caption('Offline, deterministic draft from the current analysis. No AI API, no invented clinical facts, no automatic determination of study design or ethics approval. Reopen and regenerate after changing any analysis settings.')
+                st.caption('Deterministic draft from the current analysis. No AI API, no invented clinical facts, no automatic determination of study design or ethics approval. Reopen and regenerate after changing any analysis settings.')
                 title=st.text_input('Report title',value='NSurgX statistical report')
                 study={}
                 if source!='Synthetic example':
@@ -985,7 +1141,7 @@ def main():
                     word_studio=manuscript_word(title,draft,tables,checklist,figure_bytes,source=='Synthetic example')
                     st.download_button('Download manuscript Word document',word_studio,'nsurgx_manuscript_draft.docx','application/vnd.openxmlformats-officedocument.wordprocessingml.document')
         for note in notes: st.caption(note)
-        def safe(v): return "'"+v if isinstance(v,str) and v.startswith(('=','+','-','@')) else v
+        def safe(v): return spreadsheet_safe(v)
         x=io.BytesIO()
         with pd.ExcelWriter(x,engine='openpyxl') as w:
             for name,t in tables.items():
@@ -993,10 +1149,10 @@ def main():
                 for col in cleaned.select_dtypes(include=['object','string']).columns: cleaned[col]=cleaned[col].map(safe)
                 cleaned.columns=[safe(c) for c in cleaned.columns]; cleaned.to_excel(w,sheet_name=name[:31],index=False)
             pd.DataFrame({'Notes':[safe(n) for n in notes]}).to_excel(w,sheet_name='Methods',index=False)
-        st.download_button('Download Excel results',x.getvalue(),'nsurgx_v10_results.xlsx','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+        st.download_button('Download Excel results',x.getvalue(),'nsurgx_v11_results.xlsx','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
         # Word export is generated only when requested, and omits huge audit tables.
         if st.checkbox('Prepare Word report'):
-            doc=Document(); doc.add_heading('NSurgX 1.0 | Research report',0)
+            doc=Document(); doc.add_heading('NSurgX 1.1 | Research report',0)
             for n in notes: doc.add_paragraph(n)
             for name,t in tables.items():
                 doc.add_heading(name,level=1)
@@ -1006,7 +1162,7 @@ def main():
                 for vals in t.itertuples(index=False,name=None):
                     for cell,v in zip(table.add_row().cells,vals): cell.text='—' if pd.isna(v) else f'{v:.4g}' if isinstance(v,float) else str(v)
             if figure_bytes is not None: doc.add_picture(io.BytesIO(figure_bytes),width=Inches(5.8))
-            word=io.BytesIO(); doc.save(word); st.download_button('Download Word report',word.getvalue(),'nsurgx_v10_report.docx','application/vnd.openxmlformats-officedocument.wordprocessingml.document')
+            word=io.BytesIO(); doc.save(word); st.download_button('Download Word report',word.getvalue(),'nsurgx_v11_report.docx','application/vnd.openxmlformats-officedocument.wordprocessingml.document')
     except Exception as e: st.error(f'Analysis could not be completed: {e}')
     finally:
         if fig is not None: plt.close(fig)

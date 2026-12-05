@@ -48,4 +48,41 @@ class Validation(unittest.TestCase):
         f=pd.DataFrame([{'Step':'Imported','Rows':160,'Removed at step':0}]); t=a.table1(D,None,[],['age_months'],['revision'],label)
         tables={'Table 1':t}; draft=a.manuscript_draft({'mode':'Table 1 / group comparison','group':None},tables,f,[],True)
         self.assertIn('simulated',' '.join(draft['Methods']).lower()); b=a.manuscript_word('Validation demo',draft,tables,['Review'],synthetic=True); self.assertEqual(len(Document(io.BytesIO(b)).tables),1)
+class UploadValidation(unittest.TestCase):
+    def test_csv_preserves_codes(self):
+        data=b'code,age,outcome\n001,17,NA\n002,,0\n003,21,1\n'
+        x=a.read_public_upload(data,'fictional.csv')
+        self.assertEqual(x.code.tolist(),['001','002','003']); self.assertEqual(x.outcome.iloc[0],'NA'); self.assertTrue(pd.isna(x.age.iloc[1])); self.assertEqual(x.outcome.iloc[1],'0')
+    def test_csv_rejects_bad_inputs(self):
+        for payload in (b'a,a\n1,2',b'a, \n1,2',b'a,b\n1',b'a\n1,2',b'a\n',b''):
+            with self.subTest(payload=payload),self.assertRaises(ValueError): a.read_public_upload(payload,'x.csv')
+        with self.assertRaises(ValueError): a.read_public_upload(b'a\n1','x.exe')
+        with self.assertRaises(ValueError): a.read_public_upload(b'a\n'+b'1\n'*20001,'x.csv')
+    def test_xlsx_sheet_and_types(self):
+        from openpyxl import Workbook
+        w=Workbook(); w.active.title='Example'; w.active.append(['age','group']); w.active.append([23,'A']); w.active.append([None,'B']); w.create_sheet('Other').append(['x']); b=io.BytesIO(); w.save(b)
+        self.assertEqual(a.upload_sheets(b.getvalue(),'test.xlsx'),['Example','Other'])
+        x=a.read_public_upload(b.getvalue(),'test.xlsx','Example'); self.assertEqual(x.shape,(2,2)); self.assertEqual(x.age.iloc[0],23); self.assertTrue(pd.isna(x.age.iloc[1]))
+        with self.assertRaises(ValueError): a.read_public_upload(b.getvalue(),'test.xlsx','missing')
+    def test_xlsx_rejects_formulas(self):
+        from openpyxl import Workbook
+        w=Workbook(); w.active.append(['x']); w.active.append(['=1+1']); b=io.BytesIO(); w.save(b)
+        with self.assertRaisesRegex(ValueError,'Formula'): a.read_public_upload(b.getvalue(),'test.xlsx','Sheet')
+    def test_dictionary_override_and_audit(self):
+        x=a.read_public_upload(b'age,group\n17,A\n99,B\n21,A','demo.csv')
+        supplied=a.read_public_upload(b'code,label,type,missing_codes\nage,Age in years,continuous,99','dictionary.csv')
+        pre=a.public_dictionary(x,supplied); m=a.dictionary(pre,list(x.columns)); self.assertEqual(m['age']['label'],'Age in years'); self.assertEqual(m['age']['type'],'continuous'); self.assertEqual(m['group']['type'],'categorical')
+        d,t=a.prepare(x,m); self.assertTrue(pd.isna(d.age.iloc[1])); self.assertEqual(t.loc[t.Code=='age','Coded missing (eligible)'].iloc[0],1)
+        bad=supplied.copy(); bad.loc[0,'code']='not_a_column'
+        with self.assertRaises(ValueError): a.public_dictionary(x,bad)
+    def test_provisional_types(self):
+        self.assertEqual(a.suggest_type('patient_id',pd.Series(['001','002'])),'identifier'); self.assertEqual(a.suggest_type('age',pd.Series(range(20))),'continuous'); self.assertEqual(a.suggest_type('event',pd.Series([0,1,0])),'categorical'); self.assertEqual(a.suggest_type('zip',pd.Series([f'{i:04d}' for i in range(20)])),'')
+    def test_spreadsheet_safe(self):
+        for x in ('=1+1',' @SUM(1,2)','-1','\ttext'):
+            self.assertTrue(a.spreadsheet_safe(x).startswith("'"))
+        self.assertEqual(a.spreadsheet_safe(-1),-1)
+    def test_imported_regression(self):
+        x=a.read_public_upload(D.to_csv(index=False).encode(),'example.csv')
+        t,m,w=a.regression(x,'revision','1','0',['age_months'],['sex','prior_shunt','infection'],{'sex':'F','prior_shunt':'0','infection':'0'},label)
+        self.assertEqual(m['Events'],34); np.testing.assert_allclose(t['Adjusted OR'],[1.0731,.9989,2.6947,3.2611],rtol=.002)
 if __name__=='__main__': unittest.main(verbosity=2)
